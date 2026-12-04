@@ -604,6 +604,7 @@ private fun FenjoonWebView(
         }
     }
 
+    val externalBrowser = remember(context) { ExternalBrowser(context, Uri.parse(FENJOON_URL)) }
     val webView = remember {
         WebView(context).apply {
             layoutParams = ViewGroup.LayoutParams(
@@ -619,6 +620,7 @@ private fun FenjoonWebView(
             isHorizontalScrollBarEnabled = false
             scrollBarStyle = WebView.SCROLLBARS_INSIDE_OVERLAY
             webViewClient = FenjoonWebViewClient(
+                onExternalLink = externalBrowser::open,
                 onLoadingChanged = { isLoading = it },
                 onMainPageStarted = { startedUrl ->
                     if (startedUrl.isEquivalentWebViewUrl(pendingNativeTargetUrl)) {
@@ -931,6 +933,7 @@ private fun FenjoonWebView(
 
     DisposableEffect(webView, stateHolder) {
         onDispose {
+            externalBrowser.dispose()
             stateHolder.detach(webView)
             webView.destroy()
         }
@@ -1098,6 +1101,7 @@ private fun ErrorState(
 }
 
 private class FenjoonWebViewClient(
+    private val onExternalLink: (Uri, Boolean) -> Unit,
     private val onLoadingChanged: (Boolean) -> Unit,
     private val onMainPageStarted: (String) -> Unit,
     private val onMainPageFinished: (String) -> Unit,
@@ -1112,10 +1116,9 @@ private class FenjoonWebViewClient(
             }
             url.isInternalWebViewUrl() -> false
             else -> {
-                try {
-                    view.context.startActivity(Intent(Intent.ACTION_VIEW, url))
-                } catch (_: ActivityNotFoundException) {
-                }
+                val fromFenjoon = request.isForMainFrame && !request.isRedirect &&
+                    view.url?.let { Uri.parse(it).isFenjoonWebOrigin() } == true
+                onExternalLink(url, fromFenjoon)
                 true
             }
         }
@@ -1256,6 +1259,8 @@ private fun Context.isOnline(): Boolean {
 private fun Uri.isFenjoonUrl(): Boolean {
     return scheme == "https" && host == FENJOON_HOST || scheme == FENJOON_SCHEME
 }
+
+private fun Uri.isFenjoonWebOrigin(): Boolean = scheme == "https" && host == FENJOON_HOST && port == -1
 
 private fun Uri.isInternalWebViewUrl(): Boolean {
     return scheme == "about" || scheme == "data" || scheme == "file"

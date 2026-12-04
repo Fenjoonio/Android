@@ -14,6 +14,9 @@
     <!-- Lets resolveActivity() find a camera app for <input capture> uploads on Android 11+. -->
     <queries>
         <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+        <intent>
             <action android:name="android.media.action.IMAGE_CAPTURE" />
         </intent>
         <intent>
