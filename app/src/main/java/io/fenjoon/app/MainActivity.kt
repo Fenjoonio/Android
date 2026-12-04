@@ -46,12 +46,17 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -83,6 +88,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewCompat
@@ -101,6 +107,7 @@ import io.fenjoon.app.notifications.ReminderScheduler
 import io.fenjoon.app.notifications.TokenStore
 import io.fenjoon.app.ui.theme.AriaBlackFontFamily
 import io.fenjoon.app.ui.theme.FenjoonTheme
+import io.fenjoon.app.ui.theme.systemBarGradients
 import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -267,7 +274,7 @@ private val APP_VERSION_INJECTION_SCRIPT =
 
 private const val THEME_SYNC_SCRIPT = """
 (function() {
-  if (window.__fenjoonThemeObserver) return;
+  if (window.top !== window || window.__fenjoonThemeObserver) return;
 
   var bridge = window.$THEME_BRIDGE_NAME;
   if (!bridge) return;
@@ -280,7 +287,8 @@ private const val THEME_SYNC_SCRIPT = """
       var theme = root.classList.contains('dark') ? 'dark' :
         root.classList.contains('light') ? 'light' : root.getAttribute('data-theme');
       if (theme === 'dark' || theme === 'light') {
-        bridge.setTheme(theme === 'dark');
+        var background = window.getComputedStyle(root).getPropertyValue('--color-background').trim();
+        bridge.setTheme(theme === 'dark', background);
       }
     }
 
@@ -289,6 +297,9 @@ private const val THEME_SYNC_SCRIPT = """
       attributeFilter: ['class', 'data-theme']
     });
     syncTheme();
+    if (document.readyState !== 'complete') {
+      window.addEventListener('load', syncTheme, { once: true });
+    }
   }
 
   window.__fenjoonThemeObserver = true;
@@ -347,6 +358,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         storeBilling = createStoreBilling(this)
         lastHandledNotificationOpen = savedInstanceState?.getString(STATE_NOTIFICATION_OPEN_KEY)
         webViewStateHolder = WebViewStateHolder(
@@ -362,12 +374,20 @@ class MainActivity : ComponentActivity() {
         lastAppliedNativeTargetUrl = savedTargetUrl ?: incomingUrl
         handleChatNotificationOpen(intent)
         setContent {
-            var webThemeIsDark by remember { mutableStateOf<Boolean?>(null) }
-            FenjoonTheme(darkTheme = webThemeIsDark ?: isSystemInDarkTheme()) {
+            var webTheme by remember { mutableStateOf<WebTheme?>(null) }
+            val darkTheme = webTheme?.isDark ?: isSystemInDarkTheme()
+            FenjoonTheme(darkTheme = darkTheme) {
+                // The WebView is full-bleed: the web app pads itself with safe-area
+                // utilities (viewport-fit=cover). The native layer only fades the app
+                // background to transparent across the system bar areas, so scrolling
+                // content dissolves into the bars instead of stopping at a hard edge.
+                val contentInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+                val backgroundColor = webTheme?.background ?: MaterialTheme.colorScheme.background
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background)
+                        .background(backgroundColor)
+                        .systemBarGradients(contentInsets, backgroundColor)
                 ) {
                     FenjoonWebView(
                         url = currentUrl,
@@ -378,7 +398,8 @@ class MainActivity : ComponentActivity() {
                         onNativeTargetApplied = { appliedUrl ->
                             lastAppliedNativeTargetUrl = appliedUrl
                         },
-                        onThemeChanged = { webThemeIsDark = it },
+                        onThemeChanged = { webTheme = it },
+                        darkTheme = darkTheme,
                         storeBilling = storeBilling
                     )
                 }
@@ -463,7 +484,8 @@ private fun FenjoonWebView(
     preferRestoredPage: Boolean,
     onRestoredPageAccepted: (String) -> Unit,
     onNativeTargetApplied: (String) -> Unit,
-    onThemeChanged: (Boolean) -> Unit,
+    onThemeChanged: (WebTheme) -> Unit,
+    darkTheme: Boolean = isSystemInDarkTheme(),
     storeBilling: StoreBilling? = null
 ) {
     val context = LocalContext.current
@@ -803,9 +825,9 @@ private fun FenjoonWebView(
             }
         }
 
-        ViewCompat.setOnApplyWindowInsetsListener(insetView) { _, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(insetView) { view, insets ->
             dispatchKeyboardHeight(insets)
-            insets
+            ViewCompat.onApplyWindowInsets(view, insets)
         }
         ViewCompat.setWindowInsetsAnimationCallback(
             insetView,
@@ -1003,6 +1025,8 @@ private fun FenjoonSplash(modifier: Modifier = Modifier) {
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            // The window is full-bleed; keep the tagline clear of the system bars.
+            .windowInsetsPadding(WindowInsets.systemBars)
     ) {
         // The row is centered as a whole: while "نجون" has zero width the "ف" sits dead
         // center; as the tail grows the row widens and pushes "ف" to the right (RTL),
@@ -1127,10 +1151,7 @@ private class FenjoonWebViewClient(
     override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
         onLoadingChanged(true)
         onMainPageStarted(url)
-        val pageUri = Uri.parse(url)
-        val isFenjoonPage = pageUri.scheme == "https" &&
-            pageUri.host == FENJOON_HOST && pageUri.port == -1
-        if (isFenjoonPage) {
+        if (Uri.parse(url).isFenjoonWebOrigin()) {
             // Fallback for WebViews without document-start injection. Each script is idempotent.
             WEB_INJECTION_SCRIPTS.forEach { script ->
                 view.evaluateJavascript(script, null)
@@ -1143,6 +1164,9 @@ private class FenjoonWebViewClient(
     }
 
     override fun onPageFinished(view: WebView, url: String) {
+        if (Uri.parse(url).isFenjoonWebOrigin()) {
+            view.evaluateJavascript(THEME_SYNC_SCRIPT, null)
+        }
         onLoadingChanged(false)
         onMainPageFinished(url)
     }
